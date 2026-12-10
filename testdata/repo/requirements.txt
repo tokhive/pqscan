@@ -1,0 +1,4 @@
+# web3 stack
+web3==7.6.0
+cryptography>=43
+py-ecc==7.0.1
