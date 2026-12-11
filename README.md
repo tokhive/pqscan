@@ -1,6 +1,6 @@
 # pqscan
 
-Find the cryptography in your code, dependencies, certificates, configs and servers that is at risk after the December 2026 elliptic-curve weakness reports, ranked by what to fix first. Output is a terminal table, JSON, a [CycloneDX 1.6](https://cyclonedx.org/capabilities/cbom/) Cryptography Bill of Materials (CBOM), or SARIF for GitHub code scanning.
+Find the cryptography in your code, dependencies, certificates, configs and servers that is at risk after the December 2026 elliptic-curve weakness reports, ranked by what to fix first. Output is a terminal table, JSON, a [CycloneDX 1.6](https://cyclonedx.org/capabilities/cbom/) Cryptography Bill of Materials (CBOM), SARIF for GitHub code scanning, or a Markdown summary. Runs in CI as a [GitHub Action](#github-action).
 
 Built for Web3 developers, Web3 projects and general developers: one static binary, no config, nothing leaves your machine.
 
@@ -22,6 +22,7 @@ pqscan scan . --endpoint example.com            # also probe a TLS server you ow
 pqscan scan . --endpoint ssh://git.example.com  # and an SSH server
 pqscan scan . --format cbom -o crypto.cbom.json # CycloneDX 1.6 CBOM
 pqscan scan . --format sarif -o pqscan.sarif    # for GitHub code scanning
+pqscan scan . --format markdown                 # summary for a PR comment or job summary
 pqscan gate .                                   # CI: exit 1 if any P0 finding
 pqscan report --in old.json --rules new.json    # re-score saved results with a newer rule pack
 pqscan rules                                    # show tiers and sources
@@ -39,6 +40,44 @@ P1      41     secp256k1           source      contracts/Vault.sol:9   return ec
 ```
 
 Add `// pqscan:ignore` (or `# pqscan:ignore`) to a line to suppress findings on it. `--exclude GLOB` skips paths; `node_modules`, `vendor`, `.git`, virtualenvs and build output are skipped by default.
+
+## GitHub Action
+
+Add one step to any workflow. It builds pqscan from the action's ref, scans the repository, uploads SARIF to GitHub code scanning (alerts appear under **Security → Code scanning** and on pull request diffs), writes a summary to the job page, and fails the job if any P0 finding exists.
+
+```yaml
+name: pqscan
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write   # upload SARIF
+  actions: read            # upload SARIF from private repositories
+jobs:
+  pqscan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: tokhive/pqscan@main
+```
+
+Pin `@main` to a release tag or commit SHA for reproducible builds.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | Paths to scan, separated by spaces or new lines |
+| `fail-on` | `P0` | Fail when a finding is at or above `P0`, `P1`, `P2`, `legacy`; `none` never fails |
+| `exclude` | | Globs to skip, one per line, relative to the repository root (`test/**`) |
+| `rules` | built-in | Rule pack JSON file |
+| `upload-sarif` | `true` | Upload to code scanning. Skipped on pull requests from forks and Dependabot, whose tokens cannot write |
+| `category` | `pqscan` | Code scanning category, to tell several runs apart |
+| `sarif-file` | temp dir | Where to write the SARIF file |
+| `job-summary` | `true` | Write a Markdown summary to the job page |
+| `checkout-path` | workspace | Repository root; file paths in SARIF are relative to it |
+| `token` | `github.token` | Token for the SARIF upload |
+
+Outputs: `sarif-file`, `json-file` (keep it to re-score later with `pqscan report`), `total`, `p0`, `p1`, `p2`, `legacy`.
+
+The SARIF is uploaded before the gate runs, so failed builds still show their alerts. Code scanning on private repositories needs GitHub Advanced Security (or GitHub Code Security); without it set `upload-sarif: false` and rely on the gate and the job summary. Findings from `--endpoint` probes have no file location, so the action does not probe endpoints; run `pqscan scan --endpoint` separately for those.
 
 ## What it checks
 
@@ -70,8 +109,9 @@ The score (0-100) combines tier, exposure (endpoint > certificate/config > sourc
 
 ## Roadmap
 
-- **v0.1 (this):** scan, gate, report, rules; table / JSON / CBOM / SARIF.
-- **Next:** GitHub Action, MCP server so coding agents can call scan and fix, tree-sitter based source analysis, lock-file (transitive) dependencies, local JSON-RPC `serve` mode.
+- **v0.1:** scan, gate, report, rules; table / JSON / CBOM / SARIF.
+- **v0.2 (this):** GitHub Action with SARIF upload and P0 gate; Markdown summary; `--relative-to`.
+- **Next:** MCP server so coding agents can call scan and fix, tree-sitter based source analysis, lock-file (transitive) dependencies, local JSON-RPC `serve` mode.
 - **Then:** fix → test → re-scan → pull request loop with agents; web self-check on the [tracker site](https://tokhive.github.io/crypto-ai-crisis-tracker/); container images; desktop app.
 
 ## Develop
@@ -95,6 +135,7 @@ pqscan 帮你找出代码、依赖、证书、配置和服务器里受 2026 年 
 
 - `pqscan scan .` 扫描当前仓库；加 `--endpoint 域名` 检测你自己的 TLS/SSH 服务器
 - `pqscan gate .` 给 CI 用，发现 P0 即返回失败
+- GitHub Action：在 workflow 里加一行 `- uses: tokhive/pqscan@main`（需要 `security-events: write` 权限），即可扫描仓库、把 SARIF 上传到 GitHub 代码扫描、在任务页写摘要，并在发现 P0 时让构建失败。可用 `fail-on`、`exclude`、`path` 等输入调整，详见上文 [GitHub Action](#github-action)
 - `pqscan report --in 旧结果.json --rules 新规则包.json` 用新规则包重新评分，不必重扫
 - 风险分级放在带版本号的规则包里：P0 是 P-256（尤其是 CA 密钥，Chrome 将于 2027-03-15 停止信任），P1 是其他非 CNSA 曲线（含 secp256k1，风险未证实），P2 是 RSA-2048 和 P-384
 - 只扫描你有权检测的端点；工具从不读取或上传私钥内容，只记录类型、长度和指纹

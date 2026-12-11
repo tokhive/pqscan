@@ -33,10 +33,11 @@ Usage:
   pqscan version
 
 Common flags:
-  --format table|json|cbom|sarif   output format (default table)
+  --format table|json|cbom|sarif|markdown   output format (default table)
   -o, --output FILE                write output to FILE instead of stdout
   --rules FILE                     use a rule pack file instead of the built-in one
   --exclude GLOB                   skip matching paths (repeatable)
+  --relative-to DIR                report file paths relative to DIR, e.g. the repository root
   --endpoint TARGET                probe tls://host:port or ssh://host:port (repeatable); only scan endpoints you own or may test
   --fail-on P0|P1|P2|legacy|none   exit 1 when a finding is at or above this tier
   --include-safe                   also list post-quantum algorithms found (table output)
@@ -53,6 +54,7 @@ func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
 type opts struct {
 	format, output, rulesPath, failOn, in string
+	relativeTo                            string
 	exclude, endpoints                    multi
 	includeSafe, progress                 bool
 	timeout                               time.Duration
@@ -68,6 +70,7 @@ func newFlags(name string, o *opts, defaultFailOn string) *flag.FlagSet {
 	fs.StringVar(&o.rulesPath, "rules", "", "")
 	fs.StringVar(&o.failOn, "fail-on", defaultFailOn, "")
 	fs.StringVar(&o.in, "in", "", "")
+	fs.StringVar(&o.relativeTo, "relative-to", "", "")
 	fs.Var(&o.exclude, "exclude", "")
 	fs.Var(&o.endpoints, "endpoint", "")
 	fs.BoolVar(&o.includeSafe, "include-safe", false, "")
@@ -155,7 +158,7 @@ func doScan(stdout, stderr io.Writer, pack *rules.Pack, o opts, gate bool) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	eo := engine.Options{Paths: paths, Endpoints: o.endpoints, Exclude: o.exclude, Timeout: o.timeout}
+	eo := engine.Options{Paths: paths, Endpoints: o.endpoints, Exclude: o.exclude, Timeout: o.timeout, RelativeTo: o.relativeTo}
 	if o.progress {
 		enc := json.NewEncoder(stderr)
 		eo.OnEvent = func(e engine.Event) { _ = enc.Encode(e) }

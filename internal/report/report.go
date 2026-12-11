@@ -1,5 +1,5 @@
 // Package report renders scan results: a human table, JSON, CycloneDX 1.6
-// CBOM and SARIF 2.1.0.
+// CBOM, SARIF 2.1.0 and a Markdown summary.
 package report
 
 import (
@@ -14,7 +14,7 @@ import (
 )
 
 // Formats lists the supported output formats.
-var Formats = []string{"table", "json", "cbom", "sarif"}
+var Formats = []string{"table", "json", "cbom", "sarif", "markdown"}
 
 // Write renders res in the given format.
 func Write(w io.Writer, format string, pack *rules.Pack, res *engine.Result, includeSafe bool) error {
@@ -27,6 +27,8 @@ func Write(w io.Writer, format string, pack *rules.Pack, res *engine.Result, inc
 		return writeJSON(w, CBOM(pack, res))
 	case "sarif":
 		return writeJSON(w, SARIF(pack, res))
+	case "markdown", "md":
+		return Markdown(w, res, includeSafe)
 	}
 	return fmt.Errorf("unknown format %q (want one of %s)", format, strings.Join(Formats, ", "))
 }
