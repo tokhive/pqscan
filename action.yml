@@ -128,7 +128,10 @@ runs:
           P0|P1|P2|legacy|none) ;;
           *) echo "::error title=pqscan::fail-on must be P0, P1, P2, legacy or none (got '$IN_FAIL_ON')"; exit 2 ;;
         esac
-        out="$RUNNER_TEMP/pqscan-action"
+        # A fresh directory per invocation, so several pqscan steps in one
+        # job do not overwrite each other's results.
+        mkdir -p "$RUNNER_TEMP/pqscan-action"
+        out=$(mktemp -d "$RUNNER_TEMP/pqscan-action/run.XXXXXX")
         json="$out/pqscan.json"
         sarif="${IN_SARIF:-$out/pqscan.sarif}"
         mkdir -p "$(dirname "$sarif")"
