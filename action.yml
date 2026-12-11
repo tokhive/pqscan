@@ -1,0 +1,198 @@
+name: pqscan
+description: Find cryptography at risk from the Dec 2026 elliptic-curve reports, fail on P0 and upload SARIF to GitHub code scanning.
+author: tokhive
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  path:
+    description: Paths to scan, separated by spaces or new lines, relative to checkout-path.
+    default: "."
+  fail-on:
+    description: "Fail the step when a finding is at or above this tier: P0, P1, P2, legacy or none."
+    default: P0
+  exclude:
+    description: Glob patterns to skip, one per line, matched against paths relative to checkout-path (e.g. "test/**").
+    default: ""
+  rules:
+    description: Path to a rule pack JSON file to use instead of the built-in one.
+    default: ""
+  upload-sarif:
+    description: "Upload the SARIF results to GitHub code scanning (needs `security-events: write`). Skipped automatically on pull requests from forks and Dependabot, whose tokens cannot write."
+    default: "true"
+  category:
+    description: Code scanning category, to tell several pqscan runs in one repository apart.
+    default: pqscan
+  sarif-file:
+    description: Where to write the SARIF file. Default is a file in the runner's temp directory.
+    default: ""
+  checkout-path:
+    description: Repository root. Reported file paths are relative to it so code scanning alerts point at the right lines.
+    default: ${{ github.workspace }}
+  job-summary:
+    description: Write a Markdown summary of the findings to the job summary.
+    default: "true"
+  token:
+    description: Token used to upload SARIF.
+    default: ${{ github.token }}
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF file.
+    value: ${{ steps.scan.outputs.sarif-file }}
+  json-file:
+    description: Path of the full JSON results (re-score later with `pqscan report`).
+    value: ${{ steps.scan.outputs.json-file }}
+  total:
+    description: Number of findings, all tiers.
+    value: ${{ steps.scan.outputs.total }}
+  p0:
+    description: Number of P0 findings.
+    value: ${{ steps.scan.outputs.p0 }}
+  p1:
+    description: Number of P1 findings.
+    value: ${{ steps.scan.outputs.p1 }}
+  p2:
+    description: Number of P2 findings.
+    value: ${{ steps.scan.outputs.p2 }}
+  legacy:
+    description: Number of legacy findings.
+    value: ${{ steps.scan.outputs.legacy }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Go toolchain
+      id: go
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        # Build pqscan from this action's own ref, so the binary always
+        # matches the version pinned in `uses:`. Reuse the runner's Go when it
+        # is new enough; otherwise install the version go.mod asks for.
+        want=$(sed -n 's/^go \([0-9.]*\).*/\1/p' "$ACTION_PATH/go.mod")
+        have=""
+        if command -v go >/dev/null 2>&1; then
+          have=$(go env GOVERSION 2>/dev/null | sed 's/^go//; s/[^0-9.].*//')
+        fi
+        if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | head -n1)" = "$want" ]; then
+          echo "Using Go $have (pqscan needs $want or later)."
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Go ${have:-not found}; installing Go $want."
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up Go
+      if: steps.go.outputs.ok != 'true'
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - name: Build pqscan
+      id: build
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ACTION_REF: ${{ github.action_ref }}
+        GOTOOLCHAIN: local
+        GOFLAGS: -mod=readonly
+      run: |
+        ext=""
+        if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+        bin="$RUNNER_TEMP/pqscan-action/pqscan$ext"
+        mkdir -p "$(dirname "$bin")"
+        version="${ACTION_REF:-dev}"
+        (cd "$ACTION_PATH" && go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$bin" ./cmd/pqscan)
+        "$bin" version
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      working-directory: ${{ inputs.checkout-path }}
+      env:
+        PQSCAN: ${{ steps.build.outputs.bin }}
+        IN_PATH: ${{ inputs.path }}
+        IN_EXCLUDE: ${{ inputs.exclude }}
+        IN_RULES: ${{ inputs.rules }}
+        IN_SARIF: ${{ inputs.sarif-file }}
+        IN_SUMMARY: ${{ inputs.job-summary }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        CHECKOUT_PATH: ${{ inputs.checkout-path }}
+      run: |
+        case "$IN_FAIL_ON" in
+          P0|P1|P2|legacy|none) ;;
+          *) echo "::error title=pqscan::fail-on must be P0, P1, P2, legacy or none (got '$IN_FAIL_ON')"; exit 2 ;;
+        esac
+        # A fresh directory per invocation, so several pqscan steps in one
+        # job do not overwrite each other's results.
+        mkdir -p "$RUNNER_TEMP/pqscan-action"
+        out=$(mktemp -d "$RUNNER_TEMP/pqscan-action/run.XXXXXX")
+        json="$out/pqscan.json"
+        sarif="${IN_SARIF:-$out/pqscan.sarif}"
+        mkdir -p "$(dirname "$sarif")"
+
+        common=()
+        if [ -n "$IN_RULES" ]; then common+=(--rules "$IN_RULES"); fi
+
+        args=(scan)
+        set -f
+        for p in $IN_PATH; do args+=("$p"); done
+        set +f
+        while IFS= read -r g; do
+          g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+          if [ -n "$g" ]; then args+=(--exclude "$g"); fi
+        done <<< "$IN_EXCLUDE"
+        args+=(--relative-to "$CHECKOUT_PATH" --format json -o "$json" "${common[@]}")
+
+        "$PQSCAN" "${args[@]}"
+        "$PQSCAN" report --in "$json" --format sarif -o "$sarif" "${common[@]}"
+        if [ "$IN_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          "$PQSCAN" report --in "$json" --format markdown "${common[@]}" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        # Tier counts from the JSON summary block.
+        summary=$(sed -n '/^  "summary": {/,/^  }/p' "$json")
+        count() { printf '%s\n' "$summary" | sed -n "s/^ *\"$1\": \([0-9]*\).*/\1/p" | head -n1; }
+        {
+          echo "json-file=$json"
+          echo "sarif-file=$sarif"
+          echo "total=$(count total)"
+          for t in P0 P1 P2 legacy; do
+            n=$(count "$t")
+            echo "$(echo "$t" | tr '[:upper:]' '[:lower:]')=${n:-0}"
+          done
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF to code scanning
+      if: >-
+        inputs.upload-sarif == 'true' &&
+        github.actor != 'dependabot[bot]' &&
+        !(github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository)
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ inputs.category }}
+        checkout_path: ${{ inputs.checkout-path }}
+        token: ${{ inputs.token }}
+
+    - name: Check findings
+      shell: bash
+      env:
+        PQSCAN: ${{ steps.build.outputs.bin }}
+        JSON: ${{ steps.scan.outputs.json-file }}
+        IN_RULES: ${{ inputs.rules }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        common=()
+        if [ -n "$IN_RULES" ]; then common+=(--rules "$IN_RULES"); fi
+        code=0
+        "$PQSCAN" report --in "$JSON" --fail-on "$IN_FAIL_ON" "${common[@]}" || code=$?
+        if [ "$code" = 1 ]; then
+          echo "::error title=pqscan::Findings at or above $IN_FAIL_ON. Fix them, add '// pqscan:ignore' to a line, or raise fail-on."
+        fi
+        exit "$code"

@@ -17,3 +17,40 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build -o pqscan ./cmd/pqscan && ./pqscan scan testdata/repo --format sarif -o /dev/null
+
+  # Runs the GitHub Action from this checkout, as another repository would.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fixture with P0 findings should fail
+        id: dirty
+        uses: ./
+        continue-on-error: true
+        with:
+          path: testdata/repo
+          upload-sarif: "false"
+      - name: Clean path should pass
+        id: clean
+        uses: ./
+        with:
+          path: testdata/clean
+          upload-sarif: "false"
+          job-summary: "false"
+      - name: Check outcomes and outputs
+        shell: bash
+        env:
+          DIRTY: ${{ steps.dirty.outcome }}
+          P0: ${{ steps.dirty.outputs.p0 }}
+          SARIF: ${{ steps.dirty.outputs.sarif-file }}
+          CLEAN_TOTAL: ${{ steps.clean.outputs.total }}
+        run: |
+          set -x
+          test "$DIRTY" = failure
+          test "$P0" -gt 0
+          grep -q '"uri": "testdata/repo/contracts/Vault.sol"' "$SARIF"
+          test "$CLEAN_TOTAL" = 0

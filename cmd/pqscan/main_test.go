@@ -142,3 +142,38 @@ func TestRulesAndVersion(t *testing.T) {
 		t.Error("unknown command should exit 2")
 	}
 }
+
+func TestMarkdownFormat(t *testing.T) {
+	code, out, _ := runCLI(t, "scan", fixture, "--format", "markdown")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, s := range []string{"## pqscan", "| P0 |", "| Tier | Score |", "`contracts/Vault.sol:", "**Top action:**", "Rule pack"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("markdown missing %q", s)
+		}
+	}
+	clean := t.TempDir()
+	os.WriteFile(filepath.Join(clean, "ok.go"), []byte("package ok\n"), 0o600)
+	if _, out, _ := runCLI(t, "scan", clean, "--format", "md"); !strings.Contains(out, "No affected cryptography found.") {
+		t.Errorf("clean markdown: %q", out)
+	}
+}
+
+func TestRelativeTo(t *testing.T) {
+	// Scanning a subdirectory reports paths relative to that directory by
+	// default, and relative to --relative-to when given, so SARIF URIs
+	// resolve from the repository root in GitHub code scanning.
+	_, js, _ := runCLI(t, "scan", fixture+"/contracts", "--format", "json")
+	if !strings.Contains(js, `"file": "Vault.sol"`) {
+		t.Errorf("default paths not relative to scan root")
+	}
+	_, sf, _ := runCLI(t, "scan", fixture+"/contracts", "--relative-to", fixture, "--format", "sarif")
+	if !strings.Contains(sf, `"uri": "contracts/Vault.sol"`) {
+		t.Errorf("--relative-to not applied to SARIF URIs")
+	}
+	_, js, _ = runCLI(t, "scan", fixture+"/contracts", "--relative-to", fixture, "--exclude", "contracts/**", "--format", "json")
+	if strings.Contains(js, "Vault.sol") {
+		t.Errorf("--exclude should match paths relative to --relative-to")
+	}
+}

@@ -19,7 +19,11 @@ type Options struct {
 	Exclude   []string      // glob patterns matched against slash paths and base names
 	MaxBytes  int64         // skip files larger than this (default 2 MiB)
 	Timeout   time.Duration // per-endpoint timeout (default 10s)
-	OnEvent   func(Event)
+	// RelativeTo, if set, is the directory file locations are reported
+	// relative to (for example the repository root, so SARIF paths resolve
+	// in GitHub code scanning). Default: each scanned path.
+	RelativeTo string
+	OnEvent    func(Event)
 }
 
 // Result is the output of a scan.
@@ -87,6 +91,14 @@ func Scan(ctx context.Context, pack *rules.Pack, opt Options) (*Result, error) {
 		base := root
 		if !info.IsDir() {
 			base = filepath.Dir(root)
+		}
+		if opt.RelativeTo != "" {
+			if b, err := filepath.Abs(opt.RelativeTo); err == nil {
+				if r, err := filepath.Abs(root); err == nil {
+					root = r
+				}
+				base = b
+			}
 		}
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
